@@ -1,0 +1,186 @@
+_schema-version: 3.3.0
+ID: CAP_E2E_DEV
+version: 1.0.0
+description: "A simple CAP project."
+parameters:
+  enable-parallel-deployments: true
+  deploy_mode: html5-repo
+build-parameters:
+  before-all:
+    - builder: custom
+      commands:
+        - npm ci
+        - npx cds build --production
+modules:
+  - name: CAP_E2E_DEV-srv
+    type: nodejs
+    path: gen/srv
+    parameters:
+      instances: 1
+      buildpack: nodejs_buildpack
+    build-parameters:
+      builder: npm-ci
+    provides:
+      - name: srv-api # required by consumers of CAP services (e.g. approuter)
+        properties:
+          srv-url: ${default-url}
+    requires:
+      - name: CAP_E2E_DEV-auth
+      - name: CAP_E2E_DEV-db
+      - name: CAP_E2E_DEV-destination
+
+  - name: CAP_E2E_DEV-db-deployer
+    type: hdb
+    path: gen/db
+    parameters:
+      buildpack: nodejs_buildpack
+    requires:
+      - name: CAP_E2E_DEV-db
+  - name: CAP_E2E_DEV
+    type: approuter.nodejs
+    path: app/router
+    parameters:
+      keep-existing-routes: true
+      disk-quota: 256M
+      memory: 256M
+    requires:
+      - name: srv-api
+        group: destinations
+        properties:
+          name: srv-api # must be used in xs-app.json as well
+          url: ~{srv-url}
+          forwardAuthToken: true
+      - name: CAP_E2E_DEV-auth
+      - name: CAP_E2E_DEV-html5-runtime
+    provides:
+      - name: app-api
+        properties:
+          app-protocol: ${protocol}
+          app-uri: ${default-uri}
+
+  - name: CAP_E2E_DEV-app-deployer
+    type: com.sap.application.content
+    path: gen
+    requires:
+      - name: CAP_E2E_DEV-auth
+      - name: srv-api
+      - name: CAP_E2E_DEV-html5-repo-host
+        parameters:
+          content-target: true
+          config:
+            HTML5Runtime_enabled: true
+    build-parameters:
+      build-result: app/
+      requires:
+        - name: CAP_E2E_DEVincidents
+          artifacts:
+            - incidents.zip
+          target-path: app/
+
+  - name: CAP_E2E_DEVincidents
+    type: html5
+    path: app/incidents
+    build-parameters:
+      build-result: dist
+      builder: custom
+      commands:
+        - npm ci
+        - npm run build
+      supported-platforms:
+        []
+
+  - name: CAP_E2E_DEV-destinations
+    type: com.sap.application.content
+    requires:
+      - name: CAP_E2E_DEV-auth
+        parameters:
+          service-key:
+            name: CAP_E2E_DEV-auth-key
+      - name: CAP_E2E_DEV-html5-repo-host
+        parameters:
+          service-key:
+            name: CAP_E2E_DEV-html5-repo-host-key
+      - name: srv-api
+      - name: CAP_E2E_DEV-destination
+        parameters:
+          content-target: true
+    build-parameters:
+      no-source: true
+    parameters:
+      content:
+        instance:
+          existing_destinations_policy: update
+          destinations:
+            - Name: CAP_E2E_DEV-html5-repository
+              ServiceInstanceName: CAP_E2E_DEV-html5-repo-host
+              ServiceKeyName: CAP_E2E_DEV-html5-repo-host-key
+              sap.cloud.service: CAP_E2E_DEV.service
+            - Name: CAP_E2E_DEV-auth
+              Authentication: OAuth2UserTokenExchange
+              ServiceInstanceName: CAP_E2E_DEV-auth
+              ServiceKeyName: CAP_E2E_DEV-auth-key
+              sap.cloud.service: CAP_E2E_DEV.service
+
+resources:
+  - name: CAP_E2E_DEV-auth
+    type: org.cloudfoundry.managed-service
+    parameters:
+      service: xsuaa
+      service-plan: application
+      path: ./xs-security.json
+      config:
+        xsappname: CAP_E2E_DEV-${org}-${space}
+        tenant-mode: dedicated
+        oauth2-configuration:
+          credential-types:
+            - "binding-secret"
+            - "x509"
+          redirect-uris:
+            - https://*~{app-api/app-uri}/**
+        role-collections:
+          - name: 'support (CAP_E2E_DEV ${org}-${space})'
+            description: 'generated'
+            role-template-references:
+              - '$XSAPPNAME.support'
+          - name: 'admin (CAP_E2E_DEV ${org}-${space})'
+            description: 'generated'
+            role-template-references:
+              - '$XSAPPNAME.admin'
+    requires:
+      - name: app-api
+  - name: CAP_E2E_DEV-db
+    type: com.sap.xs.hdi-container
+    parameters:
+      service: hana
+      service-plan: hdi-shared
+  - name: CAP_E2E_DEV-destination
+    type: org.cloudfoundry.managed-service
+    parameters:
+      service: destination
+      service-plan: lite
+      config:
+        HTML5Runtime_enabled: true
+        init_data:
+          instance:
+            existing_destinations_policy: update
+            destinations:
+              - Name: srv-api
+                URL: ~{srv-api/srv-url}
+                Authentication: NoAuthentication
+                Type: HTTP
+                ProxyType: Internet
+                HTML5.ForwardAuthToken: true
+                HTML5.DynamicDestination: true
+    requires:
+      - name: srv-api
+
+  - name: CAP_E2E_DEV-html5-repo-host
+    type: org.cloudfoundry.managed-service
+    parameters:
+      service: html5-apps-repo
+      service-plan: app-host
+  - name: CAP_E2E_DEV-html5-runtime
+    type: org.cloudfoundry.managed-service
+    parameters:
+      service: html5-apps-repo
+      service-plan: app-runtime
